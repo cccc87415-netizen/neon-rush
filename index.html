@@ -1,0 +1,444 @@
+
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>NEON RUSH ULTRA</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#030511;color:white;font-family:Arial;overflow:hidden;touch-action:none}
+canvas{width:100vw;height:100dvh;display:block}
+#hud{position:absolute;top:15px;width:100%;display:flex;justify-content:space-around;pointer-events:none}
+.stat{background:#101a35bb;border:1px solid #38dcff77;border-radius:13px;padding:9px 13px;box-shadow:0 0 18px #00cfff33;font-size:13px}
+.stat b{display:block;font-size:20px;color:#5af3ff;margin-top:4px}
+#menu{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;background:linear-gradient(#05091acc,#09051ddd);padding:25px}
+h1{font-size:clamp(38px,10vw,65px);margin:0;color:#60f5ff;letter-spacing:4px;text-shadow:0 0 10px #00dfff,0 0 40px #007bff}
+.subtitle{letter-spacing:5px;color:#d36aff;font-size:12px;margin:8px}
+.description{color:#b7c8e9;line-height:1.8}
+button{padding:16px 45px;border:1px solid #74f8ff;border-radius:13px;background:linear-gradient(110deg,#087aff,#9d31ff);color:white;font-weight:900;font-size:18px;box-shadow:0 0 30px #286cff88}
+#controls{position:absolute;bottom:25px;width:100%;display:flex;justify-content:space-around;pointer-events:none}
+.control{pointer-events:auto;width:72px;height:72px;border:2px solid #42efff;border-radius:50%;background:#10274c99;display:grid;place-items:center;font-size:27px;box-shadow:0 0 25px #00cfff55;user-select:none}
+small{color:#93b2d9;margin-top:20px}
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+
+<div id="hud">
+<div class="stat">SCORE<b id="score">0</b></div>
+<div class="stat">COINS<b id="coins">0</b></div>
+<div class="stat">BEST<b id="best">0</b></div>
+</div>
+
+<div id="menu">
+<h1>NEON RUSH</h1>
+<div class="subtitle">ULTRA EDITION</div>
+<p class="description">ENTER THE FUTURE<br>COLLECT ENERGY • DODGE DANGER<br>BE THE ULTIMATE PILOT</p>
+<button id="start">START GAME</button>
+<small>◀ LEFT &nbsp;&nbsp; RIGHT ▶</small>
+</div>
+
+<div id="controls">
+<div class="control" id="left">◀</div>
+<div class="control" id="right">▶</div>
+</div>
+
+<script>
+const c=document.getElementById("game");
+const g=c.getContext("2d");
+
+let W,H,D;
+let playing=false,score=0,coins=0;
+let best=+(localStorage.getItem("neonUltraBest")||0);
+let lane=1,speed=5,objects=[],particles=[],stars=[];
+let time=0,spawn=0,last=0,shake=0;
+let playerX=0,targetX=0;
+let roadOffset=0;
+
+function resize(){
+ D=Math.min(devicePixelRatio||1,2);
+ W=innerWidth;H=innerHeight;
+ c.width=W*D;c.height=H*D;
+ g.setTransform(D,0,0,D,0,0);
+ playerX=laneX(lane);
+ stars=Array.from({length:100},()=>({
+ x:Math.random()*W,y:Math.random()*H,
+ z:Math.random()*2+0.3
+ }));
+}
+addEventListener("resize",resize);
+
+function laneX(n){
+ return W/2+(n-1)*W*.25;
+}
+function playerY(){return H*.79}
+resize();
+
+function gradient(x,y,r,color){
+ let a=g.createRadialGradient(x,y,0,x,y,r);
+ a.addColorStop(0,color);
+ a.addColorStop(1,"transparent");
+ return a;
+}
+
+function background(){
+ let bg=g.createLinearGradient(0,0,0,H);
+ bg.addColorStop(0,"#090a28");
+ bg.addColorStop(.5,"#171038");
+ bg.addColorStop(1,"#030711");
+ g.fillStyle=bg;
+ g.fillRect(0,0,W,H);
+
+ // distant neon sun
+ g.fillStyle=gradient(W/2,H*.30,Math.min(W*.48,230),"#7939d655");
+ g.fillRect(0,0,W,H);
+
+ g.save();
+ g.beginPath();
+ g.arc(W/2,H*.28,Math.min(W*.24,110),0,Math.PI*2);
+ g.clip();
+ let sun=g.createLinearGradient(0,H*.15,0,H*.4);
+ sun.addColorStop(0,"#ff5cb8");
+ sun.addColorStop(1,"#663dff");
+ g.fillStyle=sun;
+ g.fillRect(W/2-120,H*.16,240,160);
+ g.restore();
+
+ // futuristic skyline
+ for(let i=0;i<15;i++){
+ let bw=W/15;
+ let x=i*bw;
+ let bh=H*(.12+((i*17)%9)/40);
+ let y=H*.52-bh;
+ g.fillStyle=i%2?"#111a39":"#171336";
+ g.fillRect(x,y,bw-3,bh);
+ g.fillStyle="#36dfff";
+ for(let j=0;j<5;j++){
+ g.globalAlpha=.25;
+ g.fillRect(x+5+j*8,y+12,3,7);
+ }
+ g.globalAlpha=1;
+ }
+
+ // stars
+ for(let s of stars){
+ g.fillStyle="#9cecff";
+ g.globalAlpha=.25+s.z*.3;
+ g.fillRect(s.x,s.y,s.z,s.z);
+ if(playing)s.y+=speed*s.z*.08;
+ if(s.y>H){s.y=0;s.x=Math.random()*W}
+ }
+ g.globalAlpha=1;
+}
+
+function road(){
+ let horizon=H*.48;
+ let bottom=H*1.08;
+ let topW=W*.08;
+ let bottomW=W*.85;
+
+ // road shape
+ g.beginPath();
+ g.moveTo(W/2-topW,horizon);
+ g.lineTo(W/2+topW,horizon);
+ g.lineTo(W/2+bottomW,bottom);
+ g.lineTo(W/2-bottomW,bottom);
+ g.closePath();
+
+ let roadG=g.createLinearGradient(0,horizon,0,bottom);
+ roadG.addColorStop(0,"#12172e");
+ roadG.addColorStop(1,"#080d1b");
+ g.fillStyle=roadG;
+ g.fill();
+
+ // road borders
+ for(let side of [-1,1]){
+ g.beginPath();
+ g.moveTo(W/2+side*topW,horizon);
+ g.lineTo(W/2+side*bottomW,bottom);
+ g.strokeStyle="#31eaff";
+ g.lineWidth=3;
+ g.shadowBlur=18;
+ g.shadowColor="#00dfff";
+ g.stroke();
+ }
+ g.shadowBlur=0;
+
+ // perspective lane markings
+ let offset=(roadOffset%100)/100;
+ for(let row=0;row<9;row++){
+ let p=(row+offset)/9;
+ let y=horizon+(bottom-horizon)*p*p;
+ let width=topW+(bottomW-topW)*p;
+ let alpha=.2+p*.7;
+ g.strokeStyle="rgba(80,220,255,"+alpha+")";
+ g.lineWidth=1+p*3;
+ g.beginPath();
+ g.moveTo(W/2-width/3,y);
+ g.lineTo(W/2-width/3,y+3+p*15);
+ g.moveTo(W/2+width/3,y);
+ g.lineTo(W/2+width/3,y+3+p*15);
+ g.stroke();
+ }
+}
+
+function glow(x,y,r,color){
+ g.fillStyle=gradient(x,y,r,color);
+ g.fillRect(x-r,y-r,r*2,r*2);
+}
+
+function spaceship(){
+ let x=playerX,y=playerY();
+ glow(x,y+15,85,"#00dfff88");
+
+ g.save();
+ g.translate(x,y);
+ g.rotate((lane*2-2)*-.055);
+
+ // engine flames
+ for(let i=-1;i<=1;i++){
+ g.fillStyle="#00cfff";
+ g.shadowBlur=25;
+ g.shadowColor="#00cfff";
+ g.beginPath();
+ g.moveTo(i*11,10);
+ g.lineTo(i*11-5,40+Math.random()*15);
+ g.lineTo(i*11+5,10);
+ g.fill();
+ }
+
+ // wings
+ let wing=g.createLinearGradient(-40,0,40,0);
+ wing.addColorStop(0,"#6828ff");
+ wing.addColorStop(.5,"#4cffff");
+ wing.addColorStop(1,"#6828ff");
+
+ g.shadowColor="#00dfff";
+ g.shadowBlur=25;
+ g.fillStyle=wing;
+ g.beginPath();
+ g.moveTo(0,-38);
+ g.lineTo(42,23);
+ g.lineTo(12,13);
+ g.lineTo(0,26);
+ g.lineTo(-12,13);
+ g.lineTo(-42,23);
+ g.closePath();
+ g.fill();
+
+ // cockpit
+ g.shadowBlur=10;
+ g.fillStyle="#d8ffff";
+ g.beginPath();
+ g.ellipse(0,-12,9,19,0,0,Math.PI*2);
+ g.fill();
+
+ g.fillStyle="#197aff";
+ g.beginPath();
+ g.ellipse(0,-12,5,13,0,0,Math.PI*2);
+ g.fill();
+
+ g.restore();
+ g.shadowBlur=0;
+}
+
+function drawCoin(o){
+ let scale=.35+o.progress*.8;
+ let x=laneX(o.lane);
+ let y=o.y;
+ g.save();
+ g.translate(x,y);
+ g.scale(scale,scale);
+ g.rotate(time*.002);
+ glow(0,0,35,"#ffcf3388");
+ g.shadowColor="#ffdc40";
+ g.shadowBlur=25;
+ g.fillStyle="#ffe76a";
+ g.beginPath();
+ g.arc(0,0,16,0,Math.PI*2);
+ g.fill();
+ g.strokeStyle="#fff7b0";
+ g.lineWidth=4;
+ g.stroke();
+ g.fillStyle="#9b5900";
+ g.font="bold 18px Arial";
+ g.textAlign="center";
+ g.fillText("$",0,6);
+ g.restore();
+}
+
+function drawBlock(o){
+ let x=laneX(o.lane),y=o.y;
+ let s=.4+o.progress*.8;
+ g.save();
+ g.translate(x,y);
+ g.scale(s,s);
+ glow(0,0,55,"#ff236a77");
+ g.shadowBlur=22;
+ g.shadowColor="#ff236a";
+ g.fillStyle="#9f174b";
+ g.fillRect(-22,-23,44,46);
+ g.fillStyle="#ff477d";
+ g.fillRect(-18,-19,36,38);
+ g.fillStyle="#5a123e";
+ g.fillRect(-12,-12,24,24);
+ g.strokeStyle="#ffb0d0";
+ g.lineWidth=3;
+ g.strokeRect(-22,-23,44,46);
+ g.restore();
+}
+
+function burst(x,y,color){
+ for(let i=0;i<20;i++){
+ let a=Math.random()*Math.PI*2;
+ let v=1+Math.random()*6;
+ particles.push({
+ x,y,vx:Math.cos(a)*v,vy:Math.sin(a)*v,
+ life:1,color
+ });
+ }
+}
+
+function drawParticles(dt){
+ for(let p of particles){
+ p.x+=p.vx*dt*.06;
+ p.y+=p.vy*dt*.06;
+ p.life-=dt*.001;
+ g.globalAlpha=Math.max(0,p.life);
+ g.fillStyle=p.color;
+ g.beginPath();
+ g.arc(p.x,p.y,3,0,Math.PI*2);
+ g.fill();
+ }
+ g.globalAlpha=1;
+ particles=particles.filter(p=>p.life>0);
+}
+
+function move(d){
+ if(playing){
+ lane=Math.max(0,Math.min(2,lane+d));
+ }
+}
+document.getElementById("left").onpointerdown=e=>{
+ e.preventDefault();move(-1);
+};
+document.getElementById("right").onpointerdown=e=>{
+ e.preventDefault();move(1);
+};
+
+let tx=0;
+c.addEventListener("touchstart",e=>{
+ tx=e.touches[0].clientX;
+},{passive:true});
+c.addEventListener("touchend",e=>{
+ let dx=e.changedTouches[0].clientX-tx;
+ if(Math.abs(dx)>30)move(dx>0?1:-1);
+},{passive:true});
+
+addEventListener("keydown",e=>{
+ if(e.key==="ArrowLeft"||e.key==="a")move(-1);
+ if(e.key==="ArrowRight"||e.key==="d")move(1);
+});
+
+function spawnObject(){
+ let ln=Math.floor(Math.random()*3);
+ objects.push({
+ lane:ln,y:H*.48,
+ type:Math.random()<.34?"coin":"block",
+ progress:0,hit:false
+ });
+}
+
+function endGame(){
+ playing=false;
+ if(score>best){
+ best=score;
+ localStorage.setItem("neonUltraBest",best);
+ }
+ document.getElementById("best").textContent=best;
+ document.getElementById("menu").style.display="flex";
+ document.querySelector("h1").textContent="GAME OVER";
+ document.querySelector(".description").innerHTML=
+ "FINAL SCORE: "+score+"<br>ENERGY COLLECTED: "+coins+
+ "<br>CAN YOU BEAT YOUR RECORD?";
+ document.getElementById("start").textContent="PLAY AGAIN";
+}
+
+function update(dt){
+ if(!playing)return;
+ time+=dt;
+ score+=Math.floor(dt*.012);
+ speed=Math.min(14,speed+dt*.00008);
+ roadOffset+=speed*dt*.06;
+ spawn+=dt;
+
+ if(spawn>Math.max(370,900-speed*30)){
+ spawn=0;
+ spawnObject();
+ }
+
+ targetX=laneX(lane);
+ playerX+=(targetX-playerX)*Math.min(1,dt*.018);
+
+ for(let o of objects){
+ o.y+=speed*dt*.065;
+ o.progress=Math.min(1,(o.y-H*.48)/(H*.33));
+
+ if(!o.hit&&o.lane===lane&&Math.abs(o.y-playerY())<30){
+ o.hit=true;
+ if(o.type==="coin"){
+ coins++;
+ score+=30;
+ burst(laneX(o.lane),o.y,"#ffe76a");
+ }else{
+ burst(playerX,playerY(),"#ff3978");
+ endGame();
+ return;
+ }
+ }
+ }
+ objects=objects.filter(o=>o.y<H+50&&!o.hit);
+
+ document.getElementById("score").textContent=score;
+ document.getElementById("coins").textContent=coins;
+}
+
+function render(now){
+ let dt=Math.min(now-last,40)||16;
+ last=now;
+
+ background();
+ road();
+
+ for(let o of objects){
+ if(o.type==="coin")drawCoin(o);
+ else drawBlock(o);
+ }
+
+ if(playing)spaceship();
+ drawParticles(dt);
+ update(dt);
+
+ requestAnimationFrame(render);
+}
+
+document.getElementById("start").onclick=()=>{
+ score=0;coins=0;lane=1;
+ playerX=laneX(1);
+ speed=5;spawn=0;
+ objects=[];particles=[];
+ playing=true;
+ document.getElementById("menu").style.display="none";
+ document.querySelector("h1").textContent="NEON RUSH";
+ document.querySelector(".description").innerHTML=
+ "ENTER THE FUTURE<br>COLLECT ENERGY • DODGE DANGER<br>BE THE ULTIMATE PILOT";
+ document.getElementById("start").textContent="START GAME";
+};
+
+document.getElementById("best").textContent=best;
+requestAnimationFrame(render);
+</script>
+</body>
+</html>
+
